@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>F Kalori 3D Rig</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #F0F3F0;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #stage {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #hint {
+    position: fixed;
+    right: 10px;
+    bottom: 10px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.72);
+    color: #244034;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hint">3B · Drag to orbit</div>
+<script src="three.min.js"></script>
+<script>
+(function() {
+  "use strict";
+
+  var state = {
+    pose: "SQUAT",
+    exerciseId: "squat",
+    gender: "unspecified",
+    theme: "white",
+    animating: true,
+    resting: false
+  };
+
+  var yaw = 0.62;
+  var targetYaw = 0.62;
+  var dragging = false;
+  var lastX = 0;
+
+  var canvas = document.getElementById("stage");
+  var hintEl = document.getElementById("hint");
+
+  function updateThemeVisuals() {
+    var dark = state.theme === "black";
+    document.body.style.background = dark ? "#141B17" : "#F0F3F0";
+    hintEl.style.background = dark ? "rgba(20,27,23,0.76)" : "rgba(255,255,255,0.76)";
+    hintEl.style.color = dark ? "#B8DCC9" : "#1F4435";
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function smooth01(x) {
+    return 0.5 - 0.5 * Math.cos(x * Math.PI * 2);
+  }
+
+  // Computes target joint angles (in radians) for every bone in the hierarchical rig.
+  // Returned angles drive BOTH Three.js WebGL rig AND software-projected 3D fallback.
+  function computePose(pose, exId, t, gender) {
+    var p = {
+      rootY: 0,
+      rootX: 0,
+      rootZ: 0,
+      rootRotX: 0,
+      rootRotY: 0,
+      rootRotZ: 0,
+      spineX: 0,
+      spineY: 0,
+      spineZ: 0,
+      chestX: 0,
+      headX: 0,
+      headY: 0,
+      lShX: 0, lShZ: 0.14, lElX: -0.18,
+      rShX: 0, rShZ: -0.14, rElX: -0.18,
+      lHipX: 0, lHipZ: 0.04, lKneeX: 0.04, lAnkX: 0,
+      rHipX: 0, rHipZ: -0.04, rKneeX: 0.04, rAnkX: 0,
+      showBench: false,
+      inclineBench: false,
+      showBarbell: false,
+      barOffsetY: 0,
+      barOffsetZ: 0,
+      useMat: false
+    };
+
+    var id = (exId || "").toLowerCase();
+    var w = smooth01(t);
+    var s = Math.sin(t * Math.PI * 2);
+
+    if (pose === "SQUAT") {
+      var isWallSit = id.indexOf("wall_sit") >= 0;
+      var isJump = id.indexOf("jump_squat") >= 0;
+      var depth = isWallSit ? 0.92 : w;
+      var jumpLift = (isJump && t > 0.72) ? Math.sin(((t - 0.72) / 0.28) * Math.PI) * 0.22 : 0;
+      // Feet anchored via hip drop = thigh*(1 - cos) + shin*(1 - cos)
+      var hipAngle = lerp(-0.08, -1.28, depth);
+      var kneeAngle = lerp(0.10, 1.52, depth);
+      var thighDrop = 0.44 * (1 - Math.cos(hipAngle));
+      var shinDrop = 0.42 * (1 - Math.cos(Math.max(0, kneeAngle + hipAngle)));
+      p.rootY = -(thighDrop + shinDrop) * 0.92 + jumpLift;
+      p.rootZ = -depth * 0.12;
+      p.spineX = lerp(0.02, 0.36, depth);
+      p.chestX = lerp(0.0, 0.08, depth);
+      p.headX = -p.spineX * 0.55;
+      p.lHipX = hipAngle; p.rHipX = hipAngle;
+      p.lHipZ = 0.08; p.rHipZ = -0.08;
+      p.lKneeX = kneeAngle; p.rKneeX = kneeAngle;
+      p.lAnkX = -(hipAngle + kneeAngle) * 0.85;
+      p.rAnkX = p.lAnkX;
+      p.lShX = lerp(-0.15, -1.45, depth);
+      p.rShX = p.lShX;
+      p.lShZ = 0.10; p.rShZ = -0.10;
+      p.lElX = -0.15; p.rElX = -0.15;
+    } else if (pose === "PUSH_UP") {
+      p.useMat = true;
+      var isKneePush = id.indexOf("knee") >= 0;
+      var isDiamond = id.indexOf("diamond") >= 0;
+      var isWide = id.indexOf("wide") >= 0;
+      // Horizontal plank facing forward (+Z head, -Z feet) lying face-down
+      p.rootRotX = Math.PI * 0.5;
+      // Pivot around toes/knees slightly as shoulder height descends
+      var bodyDrop = w * 0.25;
+      p.rootY = -0.58 - bodyDrop * 0.45;
+      p.rootRotX = Math.PI * 0.5 + lerp(-0.26, -0.04, w);
+      p.spineX = 0.02;
+      p.headX = -0.45;
+      // Arms angle relative to torso so hands remain planted on floor beneath shoulders!
+      var shBase = -1.42;
+      p.lShX = lerp(shBase + 0.10, shBase - 0.55, w);
+      p.rShX = p.lShX;
+      var spread = isDiamond ? 0.04 : (isWide ? 0.48 : 0.20);
+      p.lShZ = lerp(spread, spread + 0.42, w);
+      p.rShZ = -p.lShZ;
+      p.lElX = lerp(-0.18, -1.62, w);
+      p.rElX = p.lElX;
+      if (isKneePush) {
+        p.lHipX = 0.12; p.rHipX = 0.12;
+        p.lKneeX = 1.45; p.rKneeX = 1.45;
+      } else {
+        p.lHipX = 0.02; p.rHipX = 0.02;
+        p.lKneeX = 0.04; p.rKneeX = 0.04;
+      }
+      p.lAnkX = -0.6; p.rAnkX = -0.6;
+    } else if (pose === "PLANK") {
+      p.useMat = true;
+      var isSide = id.indexOf("side") >= 0;
+      var isSuper = id.indexOf("superman") >= 0;
+      var isTap = id.indexOf("shoulder_tap") >= 0;
+      if (isSide) {
+        p.rootRotX = Math.PI * 0.5 - 0.12;
+        p.rootRotZ = Math.PI * 0.42;
+        p.rootY = -0.58 + w * 0.015;
+        p.lShX = -1.52; p.lShZ = 0.12; p.lElX = -1.45;
+        p.rShX = -0.10; p.rShZ = -1.40; p.rElX = -0.05;
+        p.spineZ = -0.05;
+      } else if (isSuper) {
+        p.rootRotX = Math.PI * 0.5;
+        p.rootY = -0.78;
+        p.spineX = lerp(0.0, -0.28, w);
+        p.lShX = -2.85; p.rShX = -2.85;
+        p.lElX = -0.10; p.rElX = -0.10;
+        p.lHipX = lerp(0.0, -0.28, w);
+        p.rHipX = p.lHipX;
+      } else {
+        p.rootRotX = Math.PI * 0.5 - 0.12;
+        p.rootY = -0.62 + w * 0.012;
+        p.headX = -0.35;
+        if (isTap) {
+          var tapL = s > 0 ? Math.abs(s) : 0;
+          var tapR = s < 0 ? Math.abs(s) : 0;
+          p.lShX = lerp(-1.45, -1.05, tapL); p.lElX = lerp(-0.18, -1.55, tapL);
+          p.rShX = lerp(-1.45, -1.05, tapR); p.rElX = lerp(-0.18, -1.55, tapR);
+        } else {
+          // Forearm plank
+          p.lShX = -1.42; p.rShX = -1.42;
+          p.lElX = -1.48; p.rElX = -1.48;
+          p.lShZ = 0.08; p.rShZ = -0.08;
+        }
+        p.spineX = Math.sin(t * Math.PI * 2) * 0.02;
+        p.lAnkX = -0.6; p.rAnkX = -0.6;
+      }
+    } else if (pose === "BENCH_PRESS") {
+      var isFloor = id.indexOf("floor_press") >= 0;
+      var isIncline = id.indexOf("incline") >= 0;
+      var isDips = id.indexOf("dips") >= 0;
+      if (isDips) {
+        p.showBench = true;
+        p.rootY = lerp(-0.15, -0.36, w);
+        p.rootZ = 0.42;
+        p.spineX = 0.14;
+        p.lShX = 0.65; p.rShX = 0.65;
+        p.lElX = lerp(-0.45, -1.45, w); p.rElX = p.lElX;
+        p.lHipX = -1.15; p.rHipX = -1.15;
+        p.lKneeX = 0.95; p.rKneeX = 0.95;
+      } else {
+        p.useMat = isFloor;
+        p.showBench = !isFloor;
+        p.inclineBench = isIncline;
+        p.showBarbell = true;
+        // Supine lying face-up on bench or floor
+        p.rootRotX = isIncline ? -Math.PI * 0.34 : -Math.PI * 0.5;
+        p.rootY = isFloor ? -0.78 : (isIncline ? -0.36 : -0.45);
+        p.rootZ = -0.10;
+        p.headX = isIncline ? 0.20 : 0.08;
+        // Arms press straight upward against gravity!
+        var press = w; // 0 = top lockout, 1 = lowered to chest
+        var shBaseY = isIncline ? 1.15 : 1.56;
+        p.lShX = lerp(shBaseY, shBaseY - 0.65, press);
+        p.rShX = p.lShX;
+        var closeGrip = id.indexOf("close_grip") >= 0;
+        p.lShZ = closeGrip ? 0.06 : lerp(0.18, 0.58, press);
+        p.rShZ = -p.lShZ;
+        p.lElX = lerp(-0.10, -1.52, press);
+        p.rElX = p.lElX;
+        p.barOffsetY = lerp(0.55, 0.18, press);
+        p.barOffsetZ = isIncline ? 0.18 : 0.06;
+        // Feet grounded firmly
+        p.lHipX = isFloor ? -0.75 : -0.95;
+        p.rHipX = p.lHipX;
+        p.lKneeX = isFloor ? 1.45 : 1.55;
+        p.rKneeX = p.lKneeX;
+        p.lHipZ = 0.12; p.rHipZ = -0.12;
+      }
+    } else if (pose === "LUNGE") {
+      var side = s >= 0 ? 1 : -1;
+      var l = Math.abs(s);
+      p.rootY = -l * 0.26;
+      p.spineX = lerp(0.02, 0.09, l);
+      if (side > 0) {
+        p.lHipX = lerp(0, -1.25, l); p.lKneeX = lerp(0.05, 1.38, l);
+        p.rHipX = lerp(0, 0.55, l); p.rKneeX = lerp(0.05, 1.25, l);
+      } else {
+        p.rHipX = lerp(0, -1.25, l); p.rKneeX = lerp(0.05, 1.38, l);
+        p.lHipX = lerp(0, 0.55, l); p.lKneeX = lerp(0.05, 1.25, l);
+      }
+      p.lShX = lerp(0, side > 0 ? 0.45 : -0.55, l);
+      p.rShX = lerp(0, side > 0 ? -0.55 : 0.45, l);
+      p.lElX = -0.55; p.rElX = -0.55;
+    } else if (pose === "GLUTE_BRIDGE") {
+      p.useMat = true;
+      p.rootRotX = -Math.PI * 0.5;
+      p.rootY = -0.82 + w * 0.20;
+      p.spineX = lerp(0.04, 0.26, w);
+      p.lHipX = lerp(-1.15, -0.35, w);
+      p.rHipX = p.lHipX;
+      p.lKneeX = lerp(1.85, 1.55, w);
+      p.rKneeX = p.lKneeX;
+      p.lShX = 0.08; p.rShX = 0.08;
+      p.lShZ = 0.22; p.rShZ = -0.22;
+      p.lElX = -0.10; p.rElX = -0.10;
+    } else if (pose === "JUMPING_JACK") {
+      p.rootY = w * 0.14;
+      p.lShZ = lerp(0.14, 2.75, w);
+      p.rShZ = -p.lShZ;
+      p.lElX = -0.14; p.rElX = -0.14;
+      p.lHipZ = lerp(0.04, 0.38, w);
+      p.rHipZ = -p.lHipZ;
+      p.lKneeX = lerp(0.02, 0.14, w);
+      p.rKneeX = p.lKneeX;
+    } else if (pose === "MOUNTAIN_CLIMBER") {
+      p.useMat = true;
+      p.rootRotX = Math.PI * 0.5 - 0.22;
+      p.rootY = -0.54;
+      p.lShX = -1.35; p.rShX = -1.35;
+      p.lElX = -0.12; p.rElX = -0.12;
+      var driveL = s > 0 ? s : 0;
+      var driveR = s < 0 ? -s : 0;
+      p.lHipX = lerp(0.04, -1.55, driveL); p.lKneeX = lerp(0.06, 1.65, driveL);
+      p.rHipX = lerp(0.04, -1.55, driveR); p.rKneeX = lerp(0.06, 1.65, driveR);
+    } else if (pose === "PILATES") {
+      p.useMat = true;
+      // Dedicated Pilates V-Sit / Hundred balance pose! Totally distinct from Crunch.
+      p.rootRotX = -0.52;
+      p.rootY = -0.68;
+      p.spineX = 0.20 + Math.sin(t * Math.PI * 8) * 0.02;
+      p.headX = 0.16;
+      p.lHipX = -1.18 + s * 0.14;
+      p.rHipX = -1.18 - s * 0.14;
+      p.lKneeX = 0.16; p.rKneeX = 0.16;
+      p.lShX = -0.82 + Math.sin(t * Math.PI * 8) * 0.12;
+      p.rShX = p.lShX;
+      p.lShZ = 0.12; p.rShZ = -0.12;
+      p.lElX = -0.06; p.rElX = -0.06;
+    } else if (pose === "CORE_CRUNCH") {
+      p.useMat = true;
+      var isBicycle = id.indexOf("bicycle") >= 0;
+      p.rootRotX = -Math.PI * 0.5;
+      p.rootY = -0.82;
+      p.spineX = lerp(0.06, 0.72, w);
+      p.chestX = lerp(0.04, 0.35, w);
+      p.headX = lerp(0.05, 0.25, w);
+      p.lShX = 1.95; p.rShX = 1.95;
+      p.lShZ = 0.45; p.rShZ = -0.45;
+      p.lElX = -2.05; p.rElX = -2.05;
+      if (isBicycle) {
+        p.spineY = s * 0.38;
+        p.lHipX = lerp(-0.4, -1.65, s > 0 ? s : 0);
+        p.lKneeX = lerp(0.25, 1.6, s > 0 ? s : 0);
+        p.rHipX = lerp(-0.4, -1.65, s < 0 ? -s : 0);
+        p.rKneeX = lerp(0.25, 1.6, s < 0 ? -s : 0);
+      } else {
+        p.lHipX = -0.95; p.rHipX = -0.95;
+        p.lKneeX = 1.65; p.rKneeX = 1.65;
+      }
+    } else if (pose === "STRETCH") {
+      p.useMat = true;
+      p.spineZ = s * 0.26;
+      p.lShZ = lerp(0.2, 2.75, Math.max(0, s));
+      p.rShZ = -lerp(0.2, 2.75, Math.max(0, -s));
+      p.lShX = -0.25; p.rShX = -0.25;
+      p.lHipZ = 0.10; p.rHipZ = -0.10;
+    } else {
+      // STANDING_CARDIO: High knees / Shadow boxing / Brisk walk
+      if (id.indexOf("boxing") >= 0) {
+        p.spineY = s * 0.25;
+        p.lKneeX = 0.18; p.rKneeX = 0.18;
+        p.lHipX = -0.12; p.rHipX = 0.10;
+        var jabL = s > 0 ? s : 0;
+        var jabR = s < 0 ? -s : 0;
+        p.lShX = lerp(-1.15, -1.65, jabL); p.lElX = lerp(-1.85, -0.12, jabL);
+        p.rShX = lerp(-1.15, -1.65, jabR); p.rElX = lerp(-1.85, -0.12, jabR);
+      } else if (id.indexOf("high_knees") >= 0) {
+        p.rootY = Math.abs(s) * 0.08;
+        var hl = s > 0 ? s : 0;
+        var hr = s < 0 ? -s : 0;
+        p.lHipX = -hl * 1.45; p.lKneeX = hl * 1.55;
+        p.rHipX = -hr * 1.45; p.rKneeX = hr * 1.55;
+        p.lShX = -hr * 1.15 + hl * 0.45; p.rShX = -hl * 1.15 + hr * 0.45;
+        p.lElX = -1.35; p.rElX = -1.35;
+      } else {
+        p.rootY = Math.abs(s) * 0.03;
+        p.lHipX = s * 0.55; p.lKneeX = Math.max(0, -s) * 0.45;
+        p.rHipX = -s * 0.55; p.rKneeX = Math.max(0, s) * 0.45;
+        p.lShX = -s * 0.65; p.rShX = s * 0.65;
+        p.lElX = -0.75; p.rElX = -0.75;
+      }
+    }
+
+    return p;
+  }
+
+  // Detect known software/emulator GL drivers so WebView renderer never crashes
+  function isSoftwareGlLikely() {
+    if (window.location.search.indexOf("safe=1") >= 0) return true;
+    try {
+      var probe = document.createElement("canvas");
+      var gl = probe.getContext("webgl", { failIfMajorPerformanceCaveat: true })
+            || probe.getContext("experimental-webgl", { failIfMajorPerformanceCaveat: true });
+      if (!gl) return true;
+      var dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        var r = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "").toLowerCase();
+        if (r.indexOf("swiftshader") >= 0 || r.indexOf("llvmpipe") >= 0 || r.indexOf("software") >= 0 || r.indexOf("subzero") >= 0) {
+          return true;
+        }
+      }
+      return false;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  // ===== PRIMARY: REAL THREE.JS WEBGL HIERARCHICAL RIG =====
+  function initThreeRenderer() {
+    if (typeof THREE === "undefined" || isSoftwareGlLikely()) return false;
+    var renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas: canvas,
+        antialias: false,
+        alpha: false,
+        powerPreference: "low-power"
+      });
+    } catch (e) {
+      return false;
+    }
+    renderer.setPixelRatio(1);
+    renderer.shadowMap.enabled = false;
+
+    var scene = new THREE.Scene();
+    var camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
+    camera.position.set(2.2, 1.45, 3.3);
+
+    var hemi = new THREE.HemisphereLight(0xf6faf7, 0x394b42, 0.96);
+    scene.add(hemi);
+
+    var key = new THREE.DirectionalLight(0xffffff, 1.0);
+    key.position.set(3.2, 5.2, 3.0);
+    scene.add(key);
+
+    var rim = new THREE.DirectionalLight(0x4ba982, 0.56);
+    rim.position.set(-3.0, 2.2, -2.6);
+    scene.add(rim);
+
+    // Floor studio surface + lightweight contact shadow disc (no shadowMap FBO)
+    var floorGeo = new THREE.CircleGeometry(4.5, 40);
+    var floorMat = new THREE.MeshStandardMaterial({ color: 0xe6ece7, roughness: 0.92, metalness: 0.02 });
+    var floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI * 0.5;
+    floor.position.y = -0.96;
+    scene.add(floor);
+
+    var shadowDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.68, 28),
+      new THREE.MeshBasicMaterial({ color: 0x0e1812, transparent: true, opacity: 0.22 })
+    );
+    shadowDisc.rotation.x = -Math.PI * 0.5;
+    shadowDisc.position.y = -0.952;
+    scene.add(shadowDisc);
+
+    var matMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.032, 2.2),
+      new THREE.MeshStandardMaterial({ color: 0x2f7d5f, roughness: 0.85, metalness: 0.05 })
+    );
+    matMesh.position.y = -0.94;
+    matMesh.receiveShadow = true;
+    matMesh.visible = false;
+    scene.add(matMesh);
+
+    // Real 3D weight bench prop
+    var benchGroup = new THREE.Group();
+    var benchLeatherMat = new THREE.MeshStandardMaterial({ color: 0x1e2421, roughness: 0.55, metalness: 0.1 });
+    var benchFrameMat = new THREE.MeshStandardMaterial({ color: 0x45504a, roughness: 0.4, metalness: 0.6 });
+    var benchPad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 1.32), benchLeatherMat);
+    benchPad.position.set(0, -0.54, 0);
+    benchPad.castShadow = true;
+    benchPad.receiveShadow = true;
+    benchGroup.add(benchPad);
+    var benchLegF = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.08), benchFrameMat);
+    benchLegF.position.set(0, -0.76, 0.48);
+    benchGroup.add(benchLegF);
+    var benchLegB = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.08), benchFrameMat);
+    benchLegB.position.set(0, -0.76, -0.48);
+    benchGroup.add(benchLegB);
+    var benchFoot = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.10), benchFrameMat);
+    benchFoot.position.set(0, -0.94, 0.48);
+    benchGroup.add(benchFoot);
+    var benchFootB = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.10), benchFrameMat);
+    benchFootB.position.set(0, -0.94, -0.48);
+    benchGroup.add(benchFootB);
+    benchGroup.visible = false;
+    scene.add(benchGroup);
+
+    // Real 3D Barbell prop
+    var barbellGroup = new THREE.Group();
+    var barMat = new THREE.MeshStandardMaterial({ color: 0xc2cac5, roughness: 0.25, metalness: 0.85 });
+    var plateMat = new THREE.MeshStandardMaterial({ color: 0x1b231f, roughness: 0.5, metalness: 0.35 });
+    var plateTrimMat = new THREE.MeshStandardMaterial({ color: 0x3b8f6e, roughness: 0.45, metalness: 0.2 });
+    var barShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.56, 16), barMat);
+    barShaft.rotation.z = Math.PI * 0.5;
+    barShaft.castShadow = true;
+    barbellGroup.add(barShaft);
+    [-0.58, 0.58].forEach(function(px) {
+      var plate = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.06, 24), plateMat);
+      plate.rotation.z = Math.PI * 0.5;
+      plate.position.x = px;
+      plate.castShadow = true;
+      barbellGroup.add(plate);
+      var trim = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.012, 10, 24), plateTrimMat);
+      trim.rotation.y = Math.PI * 0.5;
+      trim.position.x = px + (px > 0 ? 0.032 : -0.032);
+      barbellGroup.add(trim);
+    });
+    barbellGroup.visible = false;
+    scene.add(barbellGroup);
+
+    // Materials (modest full-coverage athletic clothing + matte neutral mannequin surface)
+    var skinMat = new THREE.MeshStandardMaterial({ color: 0xd0d6d2, roughness: 0.48, metalness: 0.08 });
+    var topMat = new THREE.MeshStandardMaterial({ color: 0x161b18, roughness: 0.62, metalness: 0.08 });
+    var bottomMat = new THREE.MeshStandardMaterial({ color: 0x111513, roughness: 0.68, metalness: 0.06 });
+    var trimMat = new THREE.MeshStandardMaterial({ color: 0x388e6c, roughness: 0.42, metalness: 0.15 });
+    var shoeMat = new THREE.MeshStandardMaterial({ color: 0x2a332e, roughness: 0.55, metalness: 0.1 });
+
+    function makeSeg(len, rTop, rBot, mat, yOffset) {
+      var m = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 18), mat);
+      m.position.y = yOffset;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      return m;
+    }
+    function makeJoint(r, mat) {
+      var m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 14), mat);
+      m.castShadow = true;
+      return m;
+    }
+
+    // === TRUE HIERARCHICAL RIG ===
+    var rigRoot = new THREE.Group();
+    scene.add(rigRoot);
+
+    var pelvis = new THREE.Group();
+    rigRoot.add(pelvis);
+
+    var pelvisMesh = new THREE.Mesh(new THREE.SphereGeometry(0.155, 20, 16), bottomMat);
+    pelvisMesh.scale.set(1.18, 0.72, 0.86);
+    pelvisMesh.castShadow = true;
+    pelvis.add(pelvisMesh);
+
+    var waistBand = new THREE.Mesh(new THREE.CylinderGeometry(0.152, 0.156, 0.04, 22), trimMat);
+    waistBand.position.y = 0.075;
+    waistBand.scale.set(1.12, 1, 0.84);
+    pelvis.add(waistBand);
+
+    var spine = new THREE.Group();
+    spine.position.y = 0.10;
+    pelvis.add(spine);
+
+    var waistMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.148, 0.136, 0.24, 20), topMat);
+    waistMesh.position.y = 0.12;
+    waistMesh.scale.set(1.10, 1, 0.80);
+    waistMesh.castShadow = true;
+    spine.add(waistMesh);
+
+    var chest = new THREE.Group();
+    chest.position.y = 0.24;
+    spine.add(chest);
+
+    var chestMesh = new THREE.Mesh(new THREE.SphereGeometry(0.17, 22, 18), topMat);
+    chestMesh.scale.set(1.22, 0.96, 0.80);
+    chestMesh.position.y = 0.09;
+    chestMesh.castShadow = true;
+    chest.add(chestMesh);
+
+    // Modest neckline collar trim
+    var collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.012, 10, 20), trimMat);
+    collarTrim.rotation.x = Math.PI * 0.5;
+    collarTrim.position.y = 0.23;
+    chest.add(collarTrim);
+
+    var neck = new THREE.Group();
+    neck.position.y = 0.25;
+    chest.add(neck);
+    neck.add(makeSeg(0.11, 0.052, 0.060, skinMat, 0.04));
+
+    var head = makeJoint(0.118, skinMat);
+    head.scale.set(0.92, 1.12, 1.0);
+    head.position.y = 0.18;
+    neck.add(head);
+
+    function buildArm(side) {
+      var sh = new THREE.Group();
+      sh.position.set(side * 0.225, 0.175, 0);
+      chest.add(sh);
+      sh.add(makeJoint(0.068, topMat));
+      var sleeve = makeSeg(0.14, 0.062, 0.056, topMat, -0.07);
+      sh.add(sleeve);
+      var upper = makeSeg(0.28, 0.052, 0.046, skinMat, -0.15);
+      sh.add(upper);
+
+      var el = new THREE.Group();
+      el.position.y = -0.30;
+      sh.add(el);
+      el.add(makeJoint(0.047, skinMat));
+      var forearm = makeSeg(0.26, 0.044, 0.036, skinMat, -0.13);
+      el.add(forearm);
+      var hand = makeJoint(0.044, skinMat);
+      hand.scale.set(0.85, 1.15, 0.72);
+      hand.position.y = -0.28;
+      el.add(hand);
+
+      return { sh: sh, el: el, sleeve: sleeve };
+    }
+
+    function buildLeg(side) {
+      var hip = new THREE.Group();
+      hip.position.set(side * 0.115, -0.05, 0);
+      pelvis.add(hip);
+      hip.add(makeJoint(0.082, bottomMat));
+      var thigh = makeSeg(0.42, 0.080, 0.064, bottomMat, -0.21);
+      hip.add(thigh);
+
+      var knee = new THREE.Group();
+      knee.position.y = -0.43;
+      hip.add(knee);
+      knee.add(makeJoint(0.062, bottomMat));
+      var shin = makeSeg(0.40, 0.058, 0.045, bottomMat, -0.20);
+      knee.add(shin);
+
+      var ank = new THREE.Group();
+      ank.position.y = -0.41;
+      knee.add(ank);
+      var shoe = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.072, 0.21), shoeMat);
+      shoe.position.set(0, -0.032, 0.052);
+      shoe.castShadow = true;
+      ank.add(shoe);
+      var sole = new THREE.Mesh(new THREE.BoxGeometry(0.104, 0.018, 0.214), trimMat);
+      sole.position.set(0, -0.068, 0.052);
+      ank.add(sole);
+
+      return { hip: hip, knee: knee, ank: ank };
+    }
+
+    var lArm = buildArm(1);
+    var rArm = buildArm(-1);
+    var lLeg = buildLeg(1);
+    var rLeg = buildLeg(-1);
+
+    function applyGenderProportions() {
+      var g = state.gender;
+      if (g === "female") {
+        chestMesh.scale.set(1.06, 0.90, 0.78);
+        pelvisMesh.scale.set(1.24, 0.74, 0.88);
+        waistMesh.scale.set(0.96, 1, 0.76);
+        topMat.color.setHex(0x141816);
+        bottomMat.color.setHex(0x101311);
+        lArm.sleeve.scale.set(0.88, 0.65, 0.88);
+        rArm.sleeve.scale.set(0.88, 0.65, 0.88);
+      } else if (g === "male") {
+        chestMesh.scale.set(1.28, 1.00, 0.84);
+        pelvisMesh.scale.set(1.12, 0.72, 0.82);
+        waistMesh.scale.set(1.10, 1, 0.82);
+        topMat.color.setHex(0x1d2320);
+        bottomMat.color.setHex(0x121614);
+        lArm.sleeve.scale.set(1.02, 1.05, 1.02);
+        rArm.sleeve.scale.set(1.02, 1.05, 1.02);
+      } else {
+        chestMesh.scale.set(1.16, 0.95, 0.82);
+        pelvisMesh.scale.set(1.16, 0.72, 0.84);
+        waistMesh.scale.set(1.04, 1, 0.80);
+        topMat.color.setHex(0x19201c);
+        bottomMat.color.setHex(0x131715);
+        lArm.sleeve.scale.set(0.98, 1.45, 0.98);
+        rArm.sleeve.scale.set(0.98, 1.45, 0.98);
+      }
+    }
+
+    function resize() {
+      var w = window.innerWidth || 360;
+      var h = window.innerHeight || 276;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / Math.max(h, 1);
+      camera.updateProjectionMatrix();
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    var clockStart = performance.now();
+    var lastTheme = "";
+    var lastGender = "";
+    var bgLight = new THREE.Color(0xf0f3f0);
+    var bgDark = new THREE.Color(0x141b17);
+    var alive = true;
+
+    function frame(now) {
+      if (!alive) return;
+      requestAnimationFrame(frame);
+      if (state.theme !== lastTheme) {
+        lastTheme = state.theme;
+        var dark = state.theme === "black";
+        scene.background = dark ? bgDark : bgLight;
+        floorMat.color.setHex(dark ? 0x1c2520 : 0xe4ebe6);
+      }
+      if (state.gender !== lastGender) {
+        lastGender = state.gender;
+        applyGenderProportions();
+      }
+
+      var speed = (state.pose === "JUMPING_JACK" || state.pose === "MOUNTAIN_CLIMBER") ? 0.95
+                : (state.pose === "STANDING_CARDIO") ? 1.05
+                : (state.pose === "PLANK" || state.pose === "STRETCH") ? 0.40
+                : 0.56;
+      var t = (state.animating && !state.resting) ? (((now - clockStart) * 0.001 * speed) % 1) : 0.14;
+      var p = computePose(state.pose, state.exerciseId, t, state.gender);
+
+      rigRoot.position.set(p.rootX, p.rootY, p.rootZ);
+      rigRoot.rotation.set(p.rootRotX, p.rootRotY, p.rootRotZ);
+
+      spine.rotation.set(p.spineX, p.spineY, p.spineZ);
+      chest.rotation.set(p.chestX, 0, 0);
+      neck.rotation.set(p.headX, p.headY, 0);
+
+      lArm.sh.rotation.set(p.lShX, 0, p.lShZ);
+      lArm.el.rotation.set(p.lElX, 0, 0);
+      rArm.sh.rotation.set(p.rShX, 0, p.rShZ);
+      rArm.el.rotation.set(p.rElX, 0, 0);
+
+      lLeg.hip.rotation.set(p.lHipX, 0, p.lHipZ);
+      lLeg.knee.rotation.set(p.lKneeX, 0, 0);
+      lLeg.ank.rotation.set(p.lAnkX, 0, 0);
+      rLeg.hip.rotation.set(p.rHipX, 0, p.rHipZ);
+      rLeg.knee.rotation.set(p.rKneeX, 0, 0);
+      rLeg.ank.rotation.set(p.rAnkX, 0, 0);
+
+      matMesh.visible = p.useMat;
+      benchGroup.visible = p.showBench;
+      if (p.showBench) {
+        benchPad.rotation.x = p.inclineBench ? -0.45 : 0;
+        benchPad.position.set(0, p.inclineBench ? -0.42 : -0.54, p.inclineBench ? -0.05 : 0);
+      }
+      barbellGroup.visible = p.showBarbell;
+      if (p.showBarbell) {
+        barbellGroup.position.set(0, -0.45 + p.barOffsetY, p.barOffsetZ);
+      }
+
+      yaw = lerp(yaw, targetYaw, 0.14);
+      var dist = 3.55;
+      var camY = (state.pose === "PUSH_UP" || state.pose === "PLANK" || state.pose === "GLUTE_BRIDGE" || state.pose === "BENCH_PRESS" || state.pose === "MOUNTAIN_CLIMBER") ? 0.55 : 1.05;
+      camera.position.set(Math.sin(yaw) * dist, camY, Math.cos(yaw) * dist);
+      camera.lookAt(0, (state.pose === "PUSH_UP" || state.pose === "PLANK" || state.pose === "GLUTE_BRIDGE" || state.pose === "CORE_CRUNCH") ? -0.48 : -0.18, 0);
+
+      try {
+        renderer.render(scene, camera);
+      } catch (err) {
+        alive = false;
+        initSoftware3DFallback();
+      }
+    }
+    requestAnimationFrame(frame);
+    return true;
+  }
+
+  // ===== SAFE SOFTWARE 3D FALLBACK (STILL 100% REAL RIGGED BONE-JOINT 3D MATH) =====
+  function initSoftware3DFallback() {
+    var ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    function rotX(v, a) {
+      var c = Math.cos(a), s = Math.sin(a);
+      return [v[0], v[1] * c - v[2] * s, v[1] * s + v[2] * c];
+    }
+    function rotY(v, a) {
+      var c = Math.cos(a), s = Math.sin(a);
+      return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+    }
+    function rotZ(v, a) {
+      var c = Math.cos(a), s = Math.sin(a);
+      return [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
+    }
+    function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+
+    function transformPt(local, rx, ry, rz, origin) {
+      var v = rotZ(rotX(rotY(local, ry), rx), rz);
+      return add(origin, v);
+    }
+
+    var start = performance.now();
+    function draw(now) {
+      requestAnimationFrame(draw);
+      var w = canvas.width = Math.max(1, Math.floor((window.innerWidth || 360) * (window.devicePixelRatio || 1)));
+      var h = canvas.height = Math.max(1, Math.floor((window.innerHeight || 276) * (window.devicePixelRatio || 1)));
+      var dark = state.theme === "black";
+      ctx.fillStyle = dark ? "#141B17" : "#F0F3F0";
+      ctx.fillRect(0, 0, w, h);
+
+      var speed = (state.pose === "JUMPING_JACK" || state.pose === "MOUNTAIN_CLIMBER") ? 0.95 : 0.56;
+      var t = (state.animating && !state.resting) ? (((now - start) * 0.001 * speed) % 1) : 0.14;
+      var p = computePose(state.pose, state.exerciseId, t, state.gender);
+      yaw = lerp(yaw, targetYaw, 0.14);
+
+      function project(pt) {
+        var r = rotY(pt, -yaw);
+        var z = 3.8 - r[2];
+        var sc = Math.min(w, h) * 0.88 / Math.max(0.6, z);
+        return [w * 0.5 + r[0] * sc, h * 0.54 - (r[1] + 0.18) * sc, z, sc];
+      }
+
+      // Compute joints hierarchically
+      var pelv = [p.rootX, p.rootY, p.rootZ];
+      var baseRx = p.rootRotX, baseRy = p.rootRotY, baseRz = p.rootRotZ;
+      var sp = add(pelv, rotZ(rotX([0, 0.10, 0], baseRx), baseRz));
+      var ch = add(sp, rotZ(rotX([0, 0.24, 0], baseRx + p.spineX), baseRz + p.spineZ));
+      var hd = add(ch, rotZ(rotX([0, 0.34, 0], baseRx + p.spineX + p.chestX + p.headX), baseRz + p.spineZ));
+
+      function limb(root, r1, r2, len1, len2) {
+        var j1 = transformPt([0, -len1, 0], baseRx + r1[0], baseRy + r1[1], baseRz + r1[2], root);
+        var j2 = transformPt([0, -len2, 0], baseRx + r1[0] + r2[0], baseRy + r1[1], baseRz + r1[2], j1);
+        return [root, j1, j2];
+      }
+
+      var lSh = add(ch, rotZ(rotX([0.22, 0.16, 0], baseRx + p.spineX), baseRz + p.spineZ));
+      var rSh = add(ch, rotZ(rotX([-0.22, 0.16, 0], baseRx + p.spineX), baseRz + p.spineZ));
+      var lHp = add(pelv, rotZ(rotX([0.11, -0.05, 0], baseRx), baseRz));
+      var rHp = add(pelv, rotZ(rotX([-0.11, -0.05, 0], baseRx), baseRz));
+
+      var lA = limb(lSh, [p.lShX + p.spineX, 0, p.lShZ], [p.lElX, 0, 0], 0.30, 0.28);
+      var rA = limb(rSh, [p.rShX + p.spineX, 0, p.rShZ], [p.rElX, 0, 0], 0.30, 0.28);
+      var lL = limb(lHp, [p.lHipX, 0, p.lHipZ], [p.lKneeX, 0, 0], 0.43, 0.41);
+      var rL = limb(rHp, [p.rHipX, 0, p.rHipZ], [p.rKneeX, 0, 0], 0.43, 0.41);
+
+      var segs = [
+        { a: pelv, b: ch, r: 0.15, c: "#161B18" },
+        { a: lA[0], b: lA[1], r: 0.052, c: "#CED5D0" },
+        { a: lA[1], b: lA[2], r: 0.042, c: "#CED5D0" },
+        { a: rA[0], b: rA[1], r: 0.052, c: "#CED5D0" },
+        { a: rA[1], b: rA[2], r: 0.042, c: "#CED5D0" },
+        { a: lL[0], b: lL[1], r: 0.072, c: "#111513" },
+        { a: lL[1], b: lL[2], r: 0.055, c: "#111513" },
+        { a: rL[0], b: rL[1], r: 0.072, c: "#111513" },
+        { a: rL[1], b: rL[2], r: 0.055, c: "#111513" }
+      ];
+
+      segs.sort(function(s1, s2) {
+        return project(s2.a)[2] + project(s2.b)[2] - (project(s1.a)[2] + project(s1.b)[2]);
+      });
+
+      ctx.lineCap = "round";
+      segs.forEach(function(sg) {
+        var p1 = project(sg.a), p2 = project(sg.b);
+        ctx.strokeStyle = sg.c;
+        ctx.lineWidth = sg.r * 2 * (p1[3] + p2[3]) * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]);
+        ctx.stroke();
+      });
+
+      var hp = project(hd);
+      ctx.fillStyle = "#CED5D0";
+      ctx.beginPath();
+      ctx.arc(hp[0], hp[1], 0.115 * hp[3], 0, Math.PI * 2);
+      ctx.fill();
+    }
+    requestAnimationFrame(draw);
+  }
+
+  // Interactive horizontal drag-to-orbit
+  canvas.addEventListener("pointerdown", function(e) {
+    dragging = true; lastX = e.clientX;
+  });
+  window.addEventListener("pointermove", function(e) {
+    if (!dragging) return;
+    targetYaw -= (e.clientX - lastX) * 0.012;
+    lastX = e.clientX;
+  });
+  window.addEventListener("pointerup", function() { dragging = false; });
+
+  window.setMannequinState = function(next) {
+    if (!next) return;
+    if (typeof next.pose === "string") state.pose = next.pose;
+    if (typeof next.exerciseId === "string") state.exerciseId = next.exerciseId;
+    if (typeof next.gender === "string") state.gender = next.gender;
+    if (typeof next.theme === "string") state.theme = next.theme;
+    if (typeof next.animating === "boolean") state.animating = next.animating;
+    if (typeof next.resting === "boolean") state.resting = next.resting;
+    updateThemeVisuals();
+  };
+
+  updateThemeVisuals();
+  if (!initThreeRenderer()) {
+    initSoftware3DFallback();
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "F Kalori",
+  "description": "Aile içi kullanıma özel, Gemini destekli besin etiketi okuyucu, yemek kalori tahmini ve yapay zeka sohbet uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
